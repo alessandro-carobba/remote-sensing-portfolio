@@ -7,11 +7,13 @@ interferogram (11 May to 4 June 2024) and measures
   1. all the open water of 11 May, with the same cut used in Earth Engine
   2. the coherence of the built-up ground, by height above the lake
   3. the low built-up ground that lost its coherence
+  4. the flooded area in nine towns, beside the numbers published by MapBiomas
 
 Needs:  pip install numpy opencv-python tifffile
-Usage:  python city_and_water.py <folder of the unzipped HyP3 product>
+Usage:  python city_and_water.py <folder of the unzipped HyP3 product> [geojs-43-mun.json]
 """
 import glob
+import json
 import sys
 
 import cv2
@@ -21,6 +23,13 @@ import tifffile
 WINDOW = (-51.80, -30.25, -50.90, -29.72)   # study window: west, south, east, north
 CUT_VV = -14.10                             # Otsu cut found by Earth Engine (dB)
 PIXEL_KM2 = 0.0016                          # one 40 m pixel
+
+# Land and urban land hit by the flood (ha), MapBiomas technical note, June 2024.
+# These are the nine towns that lie entirely in the study window.
+MAPBIOMAS = {
+    'Alvorada': (1041, 61), 'Cachoeirinha': (358, 87), 'Canoas': (6408, 2895),
+    'Charqueadas': (10651, 131), 'Eldorado do Sul': (19441, 710), 'Esteio': (1386, 374),
+    'Nova Santa Rita': (11457, 192), 'Porto Alegre': (11193, 2631), 'Sapucaia do Sul': (575, 149)}
 
 
 def read(folder, tag):
@@ -51,6 +60,24 @@ def lonlat(x, y, zone=22):
     return np.degrees(lon) + zone * 6 - 183, np.degrees(lat)
 
 
+def utm(lon, lat, zone=22):
+    """Longitude and latitude (WGS 84) to UTM south."""
+    a, f, k0 = 6378137.0, 1 / 298.257223563, 0.9996
+    e2 = f * (2 - f)
+    ep2 = e2 / (1 - e2)
+    p = np.radians(lat)
+    n = a / np.sqrt(1 - e2 * np.sin(p)**2)
+    t, c = np.tan(p)**2, ep2 * np.cos(p)**2
+    d = np.radians(lon - (zone * 6 - 183)) * np.cos(p)
+    m = a * ((1 - e2 / 4 - 3 * e2**2 / 64 - 5 * e2**3 / 256) * p
+             - (3 * e2 / 8 + 3 * e2**2 / 32 + 45 * e2**3 / 1024) * np.sin(2 * p)
+             + (15 * e2**2 / 256 + 45 * e2**3 / 1024) * np.sin(4 * p)
+             - (35 * e2**3 / 3072) * np.sin(6 * p))
+    x = 5e5 + k0 * n * (d + (1 - t + c) * d**3 / 6)
+    y = 1e7 + k0 * (m + n * np.tan(p) * (d**2 / 2 + (5 - t + 9*c + 4*c**2) * d**4 / 24))
+    return x, y
+
+
 def mean(img, size):
     return cv2.blur(img.astype(np.float32), (size, size))
 
@@ -63,7 +90,7 @@ def sieve(mask, smallest):
     return keep[label]
 
 
-def main(folder):
+def main(folder, borders=None):
     power, x0, y0 = read(folder, 'amp')           # sigma0 VV of 11 May, linear power
     coh = read(folder, 'corr')[0]
     dem = read(folder, 'dem')[0]
@@ -122,7 +149,36 @@ def main(folder):
           f'of which lost its coherence: {km2(lost):.1f} km2')
     np.savez_compressed('classes_40m.npz', water=water & inside, lost=lost, built=built,
                         vv=vv.astype(np.float32), coh=coh, height=height, lon=lon, lat=lat)
+    if borders:
+        towns(borders, water & inside, lost, x[0, 0], y[0, 0])
+
+
+def towns(borders, water, lost, x0, y0):
+    """4. flooded area inside the borders of each town, beside MapBiomas."""
+    print('\nflooded area (km2)      MapBiomas        this map\n'
+          'town                    all   city      all   city')
+    total = np.zeros(4)
+    for town in json.load(open(borders, encoding='utf-8'))['features']:
+        name = town['properties']['name']
+        if name not in MAPBIOMAS:
+            continue
+        shape = town['geometry']['coordinates']
+        polygons = shape if town['geometry']['type'] == 'MultiPolygon' else [shape]
+        inside = np.zeros(water.shape, np.uint8)
+        for polygon in polygons:
+            for i, ring in enumerate(polygon):        # the first ring is the border, the others are holes
+                e, n = utm(*np.array(ring, float).T[:2])
+                pixel = np.stack([(e - x0) / 40, (y0 - n) / 40], 1)
+                cv2.fillPoly(inside, [np.round(pixel * 16).astype(np.int32)], int(i == 0), shift=4)
+        city = (lost & (inside > 0)).sum() * PIXEL_KM2
+        both = (water & (inside > 0)).sum() * PIXEL_KM2 + city
+        row = np.array([MAPBIOMAS[name][0] / 100, MAPBIOMAS[name][1] / 100, both, city])
+        total += row
+        print(f'{name:20s} {row[0]:6.1f} {row[1]:6.1f}   {row[2]:6.1f} {row[3]:6.1f}')
+    print(f'{"nine towns":20s} {total[0]:6.1f} {total[1]:6.1f}   {total[2]:6.1f} {total[3]:6.1f}\n'
+          f'share found: {100 * total[2] / total[0]:.1f} % of all the flooded land, '
+          f'{100 * total[3] / total[1]:.1f} % of the flooded city')
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(*sys.argv[1:3])
