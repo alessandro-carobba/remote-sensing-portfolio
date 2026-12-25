@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "name": "RS2024_PortoAlegre_InSAR",
+      "job_type": "INSAR_GAMMA",
+      "job_parameters": {
+        "granules": [
+          "S1A_IW_SLC__1SDV_20240511T084941_20240511T085009_053821_068A6E_8BCE",
+          "S1A_IW_SLC__1SDV_20240604T084924_20240604T084954_054171_069681_839F"
+        ],
+        "looks": "10x2",
+        "phase_filter_parameter": 0.6,
+        "apply_water_mask": false,
+        "include_dem": true,
+        "include_inc_map": true,
+        "include_look_vectors": true,
+        "include_displacement_maps": true,
+        "include_wrapped_phase": true
+      }
+    }
+  ]
+}
